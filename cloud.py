@@ -21,17 +21,29 @@ def pp(d):
     if d["status"] == "finished" and d.get("postprocessor") == "MoveFiles":
         titles.append((d.get("info_dict") or {}).get("title") or "")
 
+# IPs de datacenter levam "Sign in to confirm you're not a bot" com frequencia.
+# Tenta clientes diferentes do YouTube antes de desistir.
+CLIENTS = [None, "tv,web_safari", "mweb", "tv_simply", "web_embedded", "android_vr"]
+
 fail = 0
 for url in urls:
     print(f"::group::{url}  ->  {core.label(c)}")
-    p = yt_dlp.parse_options(core.build_args(c, OUT, cookies) + [core.target(url)])
-    p.ydl_opts["postprocessor_hooks"] = [pp]
-    try:
-        with yt_dlp.YoutubeDL(p.ydl_opts) as ydl:
-            fail += ydl.download(p.urls)
-    except Exception as e:
+    ok = False
+    for cl in CLIENTS:
+        extra = ["--extractor-args", f"youtube:player_client={cl}"] if cl else []
+        p = yt_dlp.parse_options(core.build_args(c, OUT, cookies) + extra + [core.target(url)])
+        p.ydl_opts["postprocessor_hooks"] = [pp]
+        try:
+            with yt_dlp.YoutubeDL(p.ydl_opts) as ydl:
+                if ydl.download(p.urls) == 0:
+                    ok = True
+                    print(f"ok com cliente {cl or 'padrao'}")
+                    break
+        except Exception as e:
+            print(f"cliente {cl or 'padrao'} falhou: {str(e)[:200]}")
+    if not ok:
         fail += 1
-        print(f"::error::{str(e)[:500]}")
+        print("::error::Todos os clientes falharam para " + url)
     print("::endgroup::")
 
 files = [os.path.join(r, f) for r, _, fs in os.walk(OUT) for f in fs]

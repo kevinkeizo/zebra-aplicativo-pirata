@@ -1,4 +1,4 @@
-# Zebra Aplicativo Pirata - nucleo compartilhado (PC e nuvem)
+﻿# Zebra Aplicativo Pirata - nucleo compartilhado (PC e nuvem)
 # Traduz as escolhas da interface em argumentos do yt-dlp. Os dois motores
 # (app.py no PC e cloud.py no GitHub Actions) usam exatamente esta funcao,
 # entao o que funciona num funciona no outro.
@@ -93,7 +93,7 @@ def build_args(c, outdir, cookies_file=None):
         if cont != "webm":
             a += ["--embed-thumbnail"]
         if c["subs"]:
-            a += ["--write-subs", "--write-auto-subs", "--sub-langs", "pt.*,pt-BR,en,en-orig",
+            a += ["--write-subs", "--write-auto-subs", "--sub-langs", "pt-BR,pt,en,en-orig",
                   "--convert-subs", "srt", "--embed-subs"]
 
     if c["kind"] != "thumb":
