@@ -10,11 +10,17 @@ try:
     import yt_dlp
 except ImportError:
     print("yt-dlp nao instalado. Rode o iniciar.bat"); sys.exit(1)
-try:
-    import imageio_ffmpeg
-    FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
-except Exception:
-    FFMPEG = None
+import shutil
+# ffmpeg completo (com ffprobe) do sistema e o ideal: SponsorBlock, capitulos e
+# capas precisam do ffprobe. O do imageio-ffmpeg e so o plano B.
+FFMPEG = os.path.dirname(shutil.which("ffprobe")) if shutil.which("ffprobe") and shutil.which("ffmpeg") else None
+FULL_FFMPEG = bool(FFMPEG)
+if not FFMPEG:
+    try:
+        import imageio_ffmpeg
+        FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        FFMPEG = None
 
 import core
 
@@ -27,6 +33,9 @@ ALLOWED = {"https://kevinkeizo.github.io", f"http://localhost:{PORT}", f"http://
 STATIC = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
           "/icon.svg": ("icon.svg", "image/svg+xml"),
           "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json")}
+
+
+LOGIN_MSG = "O YouTube pediu login. Em Extras, escolha seu navegador em 'Usar login do navegador'."
 
 
 class Cancelled(Exception):
@@ -56,10 +65,20 @@ def run_job(jid, url, c):
             upd.update(status="convertendo", progress=100, speed="", eta="")
         set_job(jid, **upd)
 
+    class Log:
+        def debug(self, m): pass
+        def info(self, m): pass
+        def warning(self, m): pass
+        def error(self, m):
+            job["errors"].append(str(m).replace("ERROR: ", "")[:300])
+
     def pphook(d):
         if job.get("cancel"):
             raise Cancelled()
-        fp = (d.get("info_dict") or {}).get("filepath")
+        inf = d.get("info_dict") or {}
+        fp = inf.get("filepath")
+        if inf.get("title"):
+            set_job(jid, title=inf["title"])
         if d["status"] == "started":
             set_job(jid, status="convertendo", step=d.get("postprocessor", ""))
         if fp and d["status"] == "finished":
@@ -71,19 +90,24 @@ def run_job(jid, url, c):
         args = core.build_args(c, DEST) + [core.target(url)]
         parsed = yt_dlp.parse_options(args)
         opts = parsed.ydl_opts
-        opts.update(progress_hooks=[hook], postprocessor_hooks=[pphook], quiet=True, noprogress=True)
+        opts.update(progress_hooks=[hook], postprocessor_hooks=[pphook], quiet=True, noprogress=True, logger=Log())
         if FFMPEG:
             opts["ffmpeg_location"] = FFMPEG
         with yt_dlp.YoutubeDL(opts) as ydl:
             code = ydl.download(parsed.urls)
-        set_job(jid, status="pronto" if not code else "erro", progress=100, step="",
-                error="" if not code else "Alguns itens falharam.")
+        with LOCK:
+            job["files"] = [f for f in job["files"] if os.path.exists(f)]
+        err = job["errors"][-1] if job["errors"] else "Alguns itens falharam."
+        if code and ("Sign in" in err or "bot" in err):
+            err = LOGIN_MSG
+        set_job(jid, status="pronto" if not code else ("parcial" if job["files"] else "erro"),
+                progress=100, step="", error="" if not code else err)
     except Cancelled:
         set_job(jid, status="cancelado", step="")
     except Exception as e:
         msg = str(e).replace("ERROR: ", "")
         if "Sign in" in msg or "bot" in msg:
-            msg = "O YouTube pediu login. Em Extras, escolha seu navegador em 'Usar login do navegador'."
+            msg = LOGIN_MSG
         set_job(jid, status="erro", error=msg[:400], step="")
 
 
@@ -155,10 +179,10 @@ class H(BaseHTTPRequestHandler):
             return self.j({"error": "origem bloqueada"}, 403)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/api/ping":
-            return self.j({"ok": True, "ytdlp": yt_dlp.version.__version__, "ffmpeg": bool(FFMPEG), "dest": DEST})
+            return self.j({"ok": True, "ytdlp": yt_dlp.version.__version__, "ffmpeg": bool(FFMPEG), "ffprobe": FULL_FFMPEG, "dest": DEST})
         if u.path == "/api/jobs":
             with LOCK:
-                return self.j([{k: v for k, v in x.items() if k != "cancel"} for x in list(JOBS.values())[::-1]])
+                return self.j([{k: v for k, v in x.items() if k not in ("cancel", "errors")} for x in list(JOBS.values())[::-1]])
         if u.path in ("/api/info", "/api/search"):
             try:
                 return self.j(info(q.get("q", ""), search=u.path == "/api/search"))
@@ -182,7 +206,7 @@ class H(BaseHTTPRequestHandler):
                 with LOCK:
                     JOBS[jid] = {"id": jid, "url": url, "title": url, "preset": core.label(c), "kind": c["kind"],
                                  "status": "na fila", "progress": 0, "speed": "", "eta": "", "error": "",
-                                 "step": "", "item": "", "files": [], "t": time.time()}
+                                 "step": "", "item": "", "files": [], "errors": [], "t": time.time()}
                 threading.Thread(target=run_job, args=(jid, url, c), daemon=True).start()
             return self.j({"ok": True, "count": len(urls)})
         if p == "/api/cancel":
@@ -206,7 +230,7 @@ class H(BaseHTTPRequestHandler):
             return self.j({"ok": True})
         if p == "/api/clear":
             with LOCK:
-                for k in [k for k, v in JOBS.items() if v["status"] in ("pronto", "erro", "cancelado")]:
+                for k in [k for k, v in JOBS.items() if v["status"] in ("pronto", "parcial", "erro", "cancelado")]:
                     del JOBS[k]
             return self.j({"ok": True})
         if p == "/api/update":
