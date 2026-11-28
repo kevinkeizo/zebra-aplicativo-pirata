@@ -1,0 +1,61 @@
+name: Baixar na nuvem
+run-name: "🏴‍☠️ ${{ inputs.label }} · ${{ inputs.urls }} [${{ inputs.tag }}]"
+
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: "Link(s) ou nome da musica (um por linha)"
+        required: true
+      opts:
+        description: "Opcoes em JSON (o site preenche sozinho)"
+        default: '{"kind":"audio","audio_fmt":"mp3","audio_q":"320","square":true}'
+      label:
+        description: "Rotulo do formato"
+        default: "MP3 320k"
+      tag:
+        description: "Id do pedido (o site usa para achar o resultado)"
+        default: "manual"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baixar-${{ inputs.tag }}
+
+jobs:
+  baixar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar yt-dlp, ffmpeg e companhia
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          pip install -q -U "yt-dlp[default]" mutagen
+          yt-dlp --version
+
+      - name: Cookies do YouTube (opcional)
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+        run: |
+          if [ -n "$YT_COOKIES" ]; then printf '%s\n' "$YT_COOKIES" > cookies.txt; echo "cookies carregados"; fi
+
+      - name: Baixar
+        id: dl
+        env:
+          ZAP_URLS: ${{ inputs.urls }}
+          ZAP_OPTS: ${{ inputs.opts }}
+        run: python cloud.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.dl.outputs.name }}
+          path: saida/
+          retention-days: 3
+          compression-level: 0
